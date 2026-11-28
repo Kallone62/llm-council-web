@@ -81,13 +81,14 @@ def test_activity_receipt_leak(tmp_path, secret):
     assert not path.exists()
 
 
-@pytest.mark.parametrize("case", ["normal", "wrong-key", "token-mismatch"])
+@pytest.mark.parametrize("case", ["normal", "wrong-key", "token-mismatch", "blocked-attempt"])
 def test_audit_provider_http_boundary(monkeypatch, case):
     import copy
     import hashlib
     import httpx
     from test_win07_oracle import fixture
     from test_win07_provider import KEY, CATALOG, DAY
+    from test_win07_attempts import normal_journal
     inference, management = "inference-fixture", "management-fixture"
     fingerprint = hashlib.sha256(inference.encode()).hexdigest()
     events, rest, _, _ = fixture()
@@ -104,7 +105,10 @@ def test_audit_provider_http_boundary(monkeypatch, case):
     evidence = {"status": "ROUND_PASS_ACTIVITY_PENDING", "package_sha256": "abc", "key_sha256": fingerprint,
                 "utc_day": DAY, "key_before": KEY, "key_after": KEY,
                 "catalog_prices": {row["id"]: row["pricing"] for row in CATALOG},
-                "events": events, "rest": rest, "disk": copy.deepcopy(rest)}
+                "events": events, "rest": rest, "disk": copy.deepcopy(rest),
+                "listener_pid": 123, "transport_attempts": normal_journal()}
+    if case == "blocked-attempt":
+        evidence["transport_attempts"].append({"event": "blocked", "reason": "unapproved route"})
     observed = []
     def handler(request):
         assert request.method == "GET" and request.url.host == "openrouter.ai"
@@ -122,6 +126,11 @@ def test_audit_provider_http_boundary(monkeypatch, case):
         receipt = audit(evidence, "abc", inference, management)
         assert receipt["counts"] == {model: bucket["requests"] for model, bucket in usage["by_model"].items()}
         assert all("label" not in row for row in receipt["activity"]) and "label" not in receipt["key_identity"]
+    elif case == "blocked-attempt":
+        with pytest.raises(ValueError, match="blocked, failed"):
+            audit(evidence, "abc", inference, management)
+        assert not observed
+        return
     else:
         with pytest.raises(ValueError, match="provider key identity mismatch" if case == "wrong-key" else
                            "provider/application model token mismatch"):

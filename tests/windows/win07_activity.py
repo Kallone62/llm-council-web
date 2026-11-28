@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 from win07_oracle import require, verify_round
+from win07_attempts import verify_attempts
 from win07_provider import get_data, reconcile_activity, verify_catalog, verify_key, verify_key_identity
 
 
@@ -26,6 +27,7 @@ def audit(evidence, expected_sha, inference_key, management_key):
     verify_catalog([{"id": model, "pricing": prices} for model, prices in evidence["catalog_prices"].items()])
     question = evidence["rest"]["messages"][0]["content"]
     verify_round(evidence["events"], evidence["rest"], evidence["disk"], question)
+    verify_attempts(evidence["transport_attempts"], evidence["listener_pid"])
     with httpx.Client(timeout=15, trust_env=False, follow_redirects=False) as client:
         identity = verify_key_identity(get_data(client, "/keys/" + fingerprint, management_key), fingerprint)
         rows = get_data(client, "/activity", management_key, {"date": day, "api_key_hash": fingerprint})

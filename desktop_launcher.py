@@ -132,6 +132,15 @@ def main() -> None:
 
     _ensure_local_port_available()
 
+    audit_path = os.getenv("LLM_COUNCIL_WIN07_AUDIT")
+    audit_key = os.getenv("LLM_COUNCIL_WIN07_KEY_SHA256")
+    if audit_path or audit_key:
+        if not audit_path or not audit_key:
+            raise RuntimeError("Incomplete WIN-07 transport audit configuration.")
+        from backend.live_request_audit import install_request_audit
+
+        install_request_audit(audit_path, audit_key)
+
     # Import after the frozen-data path and executable location are set;
     # backend.config resolves the external YAML, .env and JSON storage then.
     from backend.main import app

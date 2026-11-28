@@ -17,6 +17,7 @@ import tempfile
 from win07_oracle import MODELS, require, verify_round
 from win07_provider import get_data, verify_catalog, verify_key
 from win07_display import assert_rendered_text, deanonymize
+from win07_attempts import verify_attempts
 
 QUESTION = "Give a brief explanation of why the sky appears blue. Use plain text."
 HEADINGS = ("Stage 1: Individual Responses", "Stage 2: Peer Rankings", "Stage 3: Final Council Answer")
@@ -147,9 +148,12 @@ def installed_round(candidate, expected_sha, key, output):
             target = local / "Programs" / "LLMCouncilWeb"
             exe = target / "LLMCouncilWeb.exe"
             env = isolated_env(local)
+            journal = work / "transport.jsonl"
+            install_env = {**env, "LLM_COUNCIL_WIN07_AUDIT": str(journal),
+                           "LLM_COUNCIL_WIN07_KEY_SHA256": hashlib.sha256(key.encode()).hexdigest()}
             try:
                 installer = win03.ROOT / "scripts" / "install.ps1"
-                result, _ = win03.run_installer(installer, candidate, env, work, 100)
+                result, _ = win03.run_installer(installer, candidate, install_env, work, 100)
                 require(result.returncode == 0, "actual installer failed")
                 process, settings = win03.wait_ready(exe, win03.ENGINE)
                 require(settings["profile"] == "free" and settings["models"] == list(MODELS)
@@ -167,6 +171,10 @@ def installed_round(candidate, expected_sha, key, output):
                     finally:
                         browser.close()
                 require(win03.listener() == process.pid and process.is_running(), "candidate listener changed")
+                require(journal.is_file(), "candidate transport audit missing")
+                attempts = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+                verify_attempts(attempts, process.pid)
+                evidence.update(listener_pid=process.pid, transport_attempts=attempts)
                 after = get_data(client, "/key", key)
                 verify_key(after)
                 finished = datetime.now(timezone.utc)
