@@ -299,7 +299,7 @@ def exercise(old_zip, tag, candidate, candidate_manifest, installer, evidence):
 
 
 
-def main():
+def upgrade_inputs():
     parser = argparse.ArgumentParser()
     parser.add_argument("candidate", type=Path)
     parser.add_argument("prior_releases", type=Path)
@@ -316,6 +316,36 @@ def main():
     source_hash = digest(installer)
     candidate_hash = digest(candidate)
     old_zips = {tag: args.prior_releases.resolve() / tag / candidate.name for tag in RELEASES}
+    return candidate, evidence, installer, original, source_hash, candidate_hash, old_zips
+
+
+def mutation_script(folder, original, name, replacements):
+    mutated = original
+    for anchor, replacement in replacements:
+        require(mutated.count(anchor) == 1, f"mutation anchor missing or ambiguous: {name}")
+        mutated = mutated.replace(anchor, replacement)
+    script = folder / (name + ".ps1")
+    script.write_text(mutated, encoding="utf-8")
+    return script
+
+
+def assert_mutation_rejected(label, name, expected, run):
+    try:
+        run()
+    except AcceptanceFailure as failure:
+        require(str(failure) == expected, f"wrong mutation rejection: {name}: {failure}")
+        print(f"{label} negative control detected: {name}: {expected}", flush=True)
+    else:
+        raise AcceptanceFailure(f"mutation escaped acceptance: {name}")
+
+
+def assert_originals_unchanged(installer, package, source_hash, package_hash):
+    require(digest(installer) == source_hash and digest(package) == package_hash,
+            "production installer or genuine candidate modified")
+
+
+def main():
+    candidate, evidence, installer, original, source_hash, candidate_hash, old_zips = upgrade_inputs()
     mutations = [
         ("missing-key", "@('.env', 'llm_council.yaml')", "@('llm_council.yaml')",
          "API key file not preserved"),
@@ -334,19 +364,10 @@ def main():
         for tag, old_zip in old_zips.items():
             exercise(old_zip, tag, candidate, expected_payload, installer, evidence / ("normal-" + tag))
         for name, anchor, replacement, expected in mutations:
-            require(original.count(anchor) == 1, f"mutation anchor missing or ambiguous: {name}")
-            mutant = temp / (name + ".ps1")
-            mutant.write_text(original.replace(anchor, replacement), encoding="utf-8")
-            try:
-                exercise(old_zips["beta.5"], "beta.5", candidate, expected_payload,
-                         mutant, evidence / name)
-            except AcceptanceFailure as failure:
-                require(str(failure) == expected, f"wrong mutation rejection: {name}: {failure}")
-                print(f"WIN-03 negative control detected: {name}: {expected}", flush=True)
-            else:
-                raise AcceptanceFailure(f"mutation escaped acceptance: {name}")
-        require(digest(installer) == source_hash and digest(candidate) == candidate_hash,
-                "production installer or genuine candidate modified")
+            mutant = mutation_script(temp, original, name, [(anchor, replacement)])
+            assert_mutation_rejected("WIN-03", name, expected, lambda: exercise(
+                old_zips["beta.5"], "beta.5", candidate, expected_payload, mutant, evidence / name))
+        assert_originals_unchanged(installer, candidate, source_hash, candidate_hash)
         for tag, old_zip in old_zips.items():
             exercise(old_zip, tag, candidate, expected_payload, installer, evidence / ("restored-" + tag))
     print("WIN-03 both real releases, all four mutations and genuine restore PASS", flush=True)

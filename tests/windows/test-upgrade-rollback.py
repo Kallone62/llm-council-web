@@ -1,7 +1,5 @@
 """WIN-05 real failed-upgrade acceptance against a published previous Windows EXE."""
-import argparse
 import importlib.util
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,7 +7,7 @@ import zipfile
 
 import psutil
 
-from win03_oracle import AcceptanceFailure, digest, manifest, require, payload_manifest
+from win03_oracle import digest, manifest, require, payload_manifest
 from win05_oracle import INDEX, assert_restored, fault_package
 
 spec = importlib.util.spec_from_file_location("win03_upgrade", Path(__file__).with_name("test-real-upgrade.py"))
@@ -87,21 +85,7 @@ def exercise(old_zip, tag, package, installer, evidence, case):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("candidate", type=Path)
-    parser.add_argument("prior_releases", type=Path)
-    parser.add_argument("evidence", type=Path)
-    args = parser.parse_args()
-    require(os.name == "nt", "Windows runner required")
-    require(not any(os.environ.get(k) for k in (
-        "OPENROUTER_API_KEY", "LLM_COUNCIL_CONFIG", "LLM_COUNCIL_UI_DATA_DIR"
-    )), "unconfigured runner required")
-    candidate = args.candidate.resolve()
-    evidence = args.evidence.resolve()
-    installer = win03.ROOT / "scripts/install.ps1"
-    original = installer.read_text(encoding="utf-8")
-    source_hash, candidate_hash = digest(installer), digest(candidate)
-    prior = {tag: args.prior_releases.resolve() / tag / candidate.name for tag in win03.RELEASES}
+    candidate, evidence, installer, original, source_hash, candidate_hash, prior = win03.upgrade_inputs()
     win03.verify_zip(candidate)
     with tempfile.TemporaryDirectory(prefix="council-win05-faults-") as folder:
         temp = Path(folder)
@@ -132,18 +116,10 @@ def main():
              "previous installation missing after rollback"),
         ]
         for name, anchor, replacement, error in mutations:
-            require(original.count(anchor) == 1, f"mutation anchor missing or ambiguous: {name}")
-            mutant = temp / (name + ".ps1")
-            mutant.write_text(original.replace(anchor, replacement), encoding="utf-8")
-            try:
-                exercise(prior["beta.5"], "beta.5", packages["wrong-ui"], mutant, evidence / name, "wrong-ui")
-            except AcceptanceFailure as failure:
-                require(str(failure) == error, f"wrong mutation rejection: {name}: {failure}")
-                print(f"WIN-05 negative control detected: {name}: {error}", flush=True)
-            else:
-                raise AcceptanceFailure(f"mutation escaped acceptance: {name}")
-        require(digest(installer) == source_hash and digest(candidate) == candidate_hash,
-                "production installer or genuine package changed")
+            mutant = win03.mutation_script(temp, original, name, [(anchor, replacement)])
+            win03.assert_mutation_rejected("WIN-05", name, error, lambda: exercise(
+                prior["beta.5"], "beta.5", packages["wrong-ui"], mutant, evidence / name, "wrong-ui"))
+        win03.assert_originals_unchanged(installer, candidate, source_hash, candidate_hash)
         for tag, case in cases:
             exercise(prior[tag], tag, packages[case], installer, evidence / ("restored-" + case), case)
 

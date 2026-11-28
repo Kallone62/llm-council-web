@@ -1,14 +1,12 @@
 """WIN-04: use actual released EXEs and the candidate installer for YAML upgrades."""
-import argparse
 import importlib.util
-import os
 from pathlib import Path
 import tempfile
 
 import yaml
 
 from win03_oracle import (
-    AcceptanceFailure, assert_payload, assert_preserved, digest, manifest,
+    assert_payload, assert_preserved, manifest,
     payload_manifest, require, user_state,
 )
 
@@ -111,22 +109,7 @@ def exercise(old_zip, tag, candidate, candidate_payload, installer, evidence, ca
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("candidate", type=Path)
-    parser.add_argument("prior_releases", type=Path)
-    parser.add_argument("evidence", type=Path)
-    args = parser.parse_args()
-    require(os.name == "nt", "Windows runner required")
-    require(not any(os.environ.get(k) for k in (
-        "OPENROUTER_API_KEY", "LLM_COUNCIL_CONFIG", "LLM_COUNCIL_UI_DATA_DIR"
-    )), "unconfigured runner required")
-    package = args.candidate.resolve()
-    evidence = args.evidence.resolve()
-    installer = win03.ROOT / "scripts/install.ps1"
-    original = installer.read_text(encoding="utf-8")
-    source_hash = digest(installer)
-    package_hash = digest(package)
-    old = {tag: args.prior_releases.resolve() / tag / package.name for tag in win03.RELEASES}
+    package, evidence, installer, original, source_hash, package_hash, old = win03.upgrade_inputs()
 
     def run(tag, case, script, label):
         exercise(old[tag], tag, package, expected_payload, script, evidence / label, case)
@@ -151,27 +134,17 @@ def main():
              "beta.5", "envelope", "user YAML not preserved"),
         ]
         for name, anchor, replacement, tag, case, error in mutations:
-            require(original.count(anchor) == 1, f"mutation anchor missing or ambiguous: {name}")
-            mutant = temp / (name + ".ps1")
-            mutated = original.replace(anchor, replacement)
+            replacements = [(anchor, replacement)]
             if name == "skip-preflight-syntax":
                 # WIN-05 adds an independent readiness barrier: malformed YAML can
                 # now fail the running Settings API even if preflight is bypassed.
                 # Disable that barrier only in this compound negative control;
                 # keep the original exact unsafe-success oracle and production tests.
                 readiness = "Assert-CleanInstallReady $proc $freshInstall"
-                require(mutated.count(readiness) == 1, "WIN-05 readiness mutation anchor missing")
-                mutated = mutated.replace(readiness, "Write-Host 'WIN04 mutant bypassed readiness'")
-            mutant.write_text(mutated, encoding="utf-8")
-            try:
-                run(tag, case, mutant, name)
-            except AcceptanceFailure as failure:
-                require(str(failure) == error, f"wrong mutation rejection: {name}: {failure}")
-                print(f"WIN-04 negative control detected: {name}: {error}", flush=True)
-            else:
-                raise AcceptanceFailure(f"mutation escaped acceptance: {name}")
-        require(digest(installer) == source_hash and digest(package) == package_hash,
-                "production installer or candidate changed")
+                replacements.append((readiness, "Write-Host 'WIN04 mutant bypassed readiness'"))
+            mutant = win03.mutation_script(temp, original, name, replacements)
+            win03.assert_mutation_rejected("WIN-04", name, error, lambda: run(tag, case, mutant, name))
+        win03.assert_originals_unchanged(installer, package, source_hash, package_hash)
         for tag in old:
             run(tag, "envelope", installer, "restored-" + tag + "-envelope")
         for case in INVALID_CASES:
