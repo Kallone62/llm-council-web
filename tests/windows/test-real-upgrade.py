@@ -13,7 +13,7 @@ import zipfile
 import psutil
 
 from win03_oracle import (
-    AcceptanceFailure, assert_payload, assert_preserved, digest, manifest,
+    AcceptanceFailure, assert_config_path, assert_payload, assert_preserved, digest,
     payload_manifest, require, user_state,
 )
 
@@ -90,8 +90,9 @@ def wait_ready(exe, version):
                     "unexpected running app version")
             require(current["about"]["engine_version"] == version,
                     "unexpected running native engine version")
-            require(Path(current["config_path"]).resolve() == exe.parent / "llm_council.yaml",
-                    "running engine uses wrong config path")
+            assert_config_path(current["config_path"], exe.parent / "llm_council.yaml")
+            print(f"WIN-03 runtime config identity: {current['config_path']!r} matches "
+                  f"{str(exe.parent / 'llm_council.yaml')!r}", flush=True)
             require(current["environment_overrides"] == [], "unexpected environment overrides")
             require(process.is_running() and listener() == pid, "installed listener disappeared")
             require(KEY not in json.dumps(current), "API key leaked in settings response")

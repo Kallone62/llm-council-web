@@ -50,3 +50,15 @@ def assert_preserved(target, expected):
 def assert_payload(target, expected):
     actual = payload_manifest(target)
     require(actual == expected, "candidate application payload mismatch")
+
+
+def assert_config_path(reported, expected):
+    """Compare actual file identity, including Windows short/long path aliases."""
+    actual = Path(reported)
+    expected = Path(expected)
+    try:
+        matches = actual.is_absolute() and expected.is_absolute() and actual.samefile(expected)
+    except OSError:
+        matches = False
+    require(matches, f"running engine uses wrong config path: reported={str(actual)!r}; "
+                     f"expected={str(expected)!r}")
