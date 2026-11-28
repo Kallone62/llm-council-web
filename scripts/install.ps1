@@ -17,7 +17,7 @@ $freshInstall = -not (Test-Path -LiteralPath $target)
 $installed = $false
 $proc = $null
 
-function Assert-CleanInstallReady($Process) {
+function Assert-CleanInstallReady($Process, [bool]$RequireCleanDefaults = $true) {
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     while ($deadline.Elapsed.TotalSeconds -lt 60) {
         $Process.Refresh()
@@ -36,11 +36,20 @@ function Assert-CleanInstallReady($Process) {
             }
             if ($api.StatusCode -ne 200) { throw 'Installed Settings API is not ready.' }
             $settings = $api.Content | ConvertFrom-Json -ErrorAction Stop
-            if ($settings.profile -cne 'free' -or $settings.use_profile_models -isnot [bool] -or -not $settings.use_profile_models) {
-                throw 'New-install preset must be Free'
-            }
-            if ($settings.api_key_configured -isnot [bool] -or $settings.api_key_configured) {
-                throw 'New installation must explicitly report no configured API key'
+            if ($RequireCleanDefaults) {
+                if ($settings.profile -cne 'free' -or $settings.use_profile_models -isnot [bool] -or -not $settings.use_profile_models) {
+                    throw 'New-install preset must be Free'
+                }
+                if ($settings.api_key_configured -isnot [bool] -or $settings.api_key_configured) {
+                    throw 'New installation must explicitly report no configured API key'
+                }
+            } else {
+                # Upgrades may legitimately retain a configured key or native profile.
+                if ($settings.profile -cnotin @('free', 'quick', 'balanced', 'high', 'reasoning') -or
+                    $settings.use_profile_models -isnot [bool] -or $settings.api_key_configured -isnot [bool] -or
+                    -not $settings.about.app_version -or -not $settings.about.engine_version) {
+                    throw 'Upgraded EXE returned invalid effective settings.'
+                }
             }
             $Process.Refresh()
             if ($Process.HasExited) { throw 'Installed EXE exited during readiness.' }
@@ -117,6 +126,7 @@ try {
     # Validate the staged candidate before moving the user's previous installation.
     if (-not $freshInstall) {
         Assert-UpgradeConfig $payload
+        Write-Host 'Upgrade YAML preflight passed'
     }
 
     $parent = Split-Path $target -Parent
@@ -132,10 +142,8 @@ try {
         Move-Item -Path $payload -Destination $target
         $installed = $true
         $exe = Join-Path $target 'LLMCouncilWeb.exe'
-        if ($freshInstall) {
-            $proc = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
-            Assert-CleanInstallReady $proc
-        }
+        $proc = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
+        Assert-CleanInstallReady $proc $freshInstall
         $desktop = [Environment]::GetFolderPath('Desktop')
         if ($desktop) {
             $shortcutPath = Join-Path $desktop 'LLM Council Web.lnk'
@@ -146,16 +154,13 @@ try {
             $shortcut.IconLocation = $exe
             $shortcut.Save()
         }
-        if (-not $freshInstall) {
-            Start-Process -FilePath $exe -WorkingDirectory $target
-        }
         Write-Host "Installed to $target" -ForegroundColor Green
         if ($backup) {
             Write-Host "Previous installation backed up at $backup"
         }
     }
     catch {
-        if ($freshInstall -and $proc) {
+        if ($proc) {
             $proc.Refresh()
             if (-not $proc.HasExited) {
                 Stop-Process -Id $proc.Id -Force
@@ -170,6 +175,7 @@ try {
                 Remove-Item -Path $target -Recurse -Force
             }
             Move-Item -Path $backup -Destination $target
+            Write-Host 'Previous installation restored.'
         }
         throw
     }

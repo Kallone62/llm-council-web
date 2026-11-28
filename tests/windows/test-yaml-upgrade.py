@@ -1,16 +1,12 @@
 """WIN-04: use actual released EXEs and the candidate installer for YAML upgrades."""
-import argparse
 import importlib.util
-import os
 from pathlib import Path
-import subprocess
 import tempfile
 
-import psutil
 import yaml
 
 from win03_oracle import (
-    AcceptanceFailure, assert_payload, assert_preserved, digest, manifest,
+    assert_payload, assert_preserved, manifest,
     payload_manifest, require, user_state,
 )
 
@@ -58,52 +54,21 @@ def change_yaml(path, case):
     path.write_text(text, encoding="utf-8")
 
 
-def launch_prior(exe, env, engine):
-    started = subprocess.Popen([str(exe)], cwd=exe.parent, env=env)
-    proc = psutil.Process(started.pid)
-    try:
-        running, settings = win03.wait_ready(exe, engine)
-        require(running.pid == proc.pid, "prior EXE PID mismatch")
-        return proc, settings
-    except BaseException:
-        win03.stop(proc)
-        raise
-
-
 def exercise(old_zip, tag, candidate, candidate_payload, installer, evidence, case):
-    evidence.mkdir(parents=True, exist_ok=True)
-    old_sha, engine, _ = win03.RELEASES[tag]
-    win03.verify_zip(old_zip, old_sha)
-    win03.verify_zip(candidate)
-    require(win03.listener() is None, "WIN-04 requires unused port")
-    shortcut = win03.desktop_shortcut()
-    require(not shortcut.exists(), "WIN-04 requires unused shortcut")
-    with tempfile.TemporaryDirectory(prefix="council-win04-") as folder:
-        temp = Path(folder)
-        local = temp / "local"
-        target = local / "Programs" / "LLMCouncilWeb"
-        target.parent.mkdir(parents=True)
-        win03.extract(old_zip, temp / "prior").rename(target)
-        exe = target / "LLMCouncilWeb.exe"
-        env = dict(os.environ)
-        env.update(LOCALAPPDATA=str(local), LLM_COUNCIL_NO_BROWSER="1", LLM_COUNCIL_NO_TRAY="1")
+    with win03.isolated_prior_install(old_zip, tag, candidate, evidence, "WIN-04") as context:
+        local, target, exe, env, shortcut, engine, _ = context
         proc = new_proc = None
         try:
-            proc, _ = launch_prior(exe, env, engine)
-            require(win03.api("/api/settings/openrouter-key", "PUT", {"api_key": win03.KEY}) == {"configured": True},
-                    "prior key fixture failed")
+            proc, _ = win03.launch_prior(exe, env, engine)
             kind = "native" if tag == "beta.5" and case == "envelope" else "free"
-            desired = win03.fixture_settings(kind)
-            win03.check_settings(win03.api("/api/settings", "PUT", desired), desired)
-            history = win03.seed_history(target)
-            win03.check_history(history)
+            desired, history = win03.seed_prior(target, kind)
             win03.stop(proc)
             win03.require_stopped()
             change_yaml(target / "llm_council.yaml", case)
 
             if case == "envelope":
                 # Prove the actual prior release can load the legacy shape.
-                proc, old_settings = launch_prior(exe, env, engine)
+                proc, old_settings = win03.launch_prior(exe, env, engine)
                 win03.check_settings(old_settings, desired)
                 win03.check_history(history)
                 win03.stop(proc)
@@ -111,13 +76,7 @@ def exercise(old_zip, tag, candidate, candidate_payload, installer, evidence, ca
             prior_manifest = manifest(target)
             prior_state = user_state(target)
             old_payload = payload_manifest(target)
-            installer_log = evidence / "installer.log"
-            with installer_log.open("w", encoding="utf-8") as log:
-                result = subprocess.run(
-                    ["pwsh", "-NoProfile", "-File", str(installer), "-PackageZip", str(candidate)],
-                    env=env, stdout=log, stderr=subprocess.STDOUT, timeout=100,
-                )
-            output = installer_log.read_text(encoding="utf-8", errors="replace")
+            result, output = win03.run_installer(installer, candidate, env, evidence, 100)
             if case != "envelope":
                 require(result.returncode != 0, "invalid YAML upgrade reported success")
                 expected = MISSING if case == "missing" else REJECTION
@@ -146,38 +105,11 @@ def exercise(old_zip, tag, candidate, candidate_payload, installer, evidence, ca
         finally:
             win03.stop(new_proc)
             win03.stop(proc)
-            for candidate_proc in psutil.process_iter(["exe"]):
-                try:
-                    if candidate_proc.info["exe"] and Path(candidate_proc.info["exe"]).resolve() == exe.resolve():
-                        win03.stop(candidate_proc)
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    pass
-            if shortcut.exists():
-                shortcut.unlink()
-            logs = local / "LLMCouncilWeb" / "logs"
-            if logs.exists():
-                for logfile in logs.glob("*.log"):
-                    (evidence / logfile.name).write_bytes(logfile.read_bytes())
-            win03.require_stopped()
+
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("candidate", type=Path)
-    parser.add_argument("prior_releases", type=Path)
-    parser.add_argument("evidence", type=Path)
-    args = parser.parse_args()
-    require(os.name == "nt", "Windows runner required")
-    require(not any(os.environ.get(k) for k in (
-        "OPENROUTER_API_KEY", "LLM_COUNCIL_CONFIG", "LLM_COUNCIL_UI_DATA_DIR"
-    )), "unconfigured runner required")
-    package = args.candidate.resolve()
-    evidence = args.evidence.resolve()
-    installer = win03.ROOT / "scripts/install.ps1"
-    original = installer.read_text(encoding="utf-8")
-    source_hash = digest(installer)
-    package_hash = digest(package)
-    old = {tag: args.prior_releases.resolve() / tag / package.name for tag in win03.RELEASES}
+    package, evidence, installer, original, source_hash, package_hash, old = win03.upgrade_inputs()
 
     def run(tag, case, script, label):
         exercise(old[tag], tag, package, expected_payload, script, evidence / label, case)
@@ -202,18 +134,17 @@ def main():
              "beta.5", "envelope", "user YAML not preserved"),
         ]
         for name, anchor, replacement, tag, case, error in mutations:
-            require(original.count(anchor) == 1, f"mutation anchor missing or ambiguous: {name}")
-            mutant = temp / (name + ".ps1")
-            mutant.write_text(original.replace(anchor, replacement), encoding="utf-8")
-            try:
-                run(tag, case, mutant, name)
-            except AcceptanceFailure as failure:
-                require(str(failure) == error, f"wrong mutation rejection: {name}: {failure}")
-                print(f"WIN-04 negative control detected: {name}: {error}", flush=True)
-            else:
-                raise AcceptanceFailure(f"mutation escaped acceptance: {name}")
-        require(digest(installer) == source_hash and digest(package) == package_hash,
-                "production installer or candidate changed")
+            replacements = [(anchor, replacement)]
+            if name == "skip-preflight-syntax":
+                # WIN-05 adds an independent readiness barrier: malformed YAML can
+                # now fail the running Settings API even if preflight is bypassed.
+                # Disable that barrier only in this compound negative control;
+                # keep the original exact unsafe-success oracle and production tests.
+                readiness = "Assert-CleanInstallReady $proc $freshInstall"
+                replacements.append((readiness, "Write-Host 'WIN04 mutant bypassed readiness'"))
+            mutant = win03.mutation_script(temp, original, name, replacements)
+            win03.assert_mutation_rejected("WIN-04", name, error, lambda: run(tag, case, mutant, name))
+        win03.assert_originals_unchanged(installer, package, source_hash, package_hash)
         for tag in old:
             run(tag, "envelope", installer, "restored-" + tag + "-envelope")
         for case in INVALID_CASES:

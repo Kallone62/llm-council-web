@@ -18,6 +18,8 @@ on:
       - tests/windows/test-real-upgrade.py
       - tests/windows/win03_oracle.py
       - tests/windows/test-yaml-upgrade.py
+      - tests/windows/test-upgrade-rollback.py
+      - tests/windows/win05_oracle.py
       - tests/test_upgrade_config.py
       - tests/test_storage_integrity.py
       - .github/workflows/windows-release.yml
@@ -272,6 +274,21 @@ jobs:
         with:
           name: WIN-04-yaml-upgrade-evidence
           path: win04-evidence/
+          if-no-files-found: warn
+
+      - name: WIN-05 real failed upgrades and rollback acceptance
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          .venv/Scripts/python.exe tests/windows/test-upgrade-rollback.py LLMCouncilWeb-Windows-x64.zip "$env:RUNNER_TEMP/win03-prior" win05-evidence
+          if ($LASTEXITCODE -ne 0) { throw 'WIN-05 rollback acceptance failed' }
+
+      - name: Attach WIN-05 rollback evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WIN-05-rollback-evidence
+          path: win05-evidence/
           if-no-files-found: warn
 
       - name: Attach Windows beta package to workflow
