@@ -155,11 +155,43 @@ def main() -> None:
             tray.stop()
 
 
+def _validate_staged_upgrade() -> int:
+    """Installer-only preflight using this exact packaged engine; no UI or network."""
+    try:
+        from backend import config as app_config
+        from backend.upgrade_config import validate_upgrade_config
+
+        path = app_config.DEFAULT_COUNCIL_CONFIG_PATH
+        if not app_config.get_council_config_path().samefile(path):
+            raise ValueError("Configuration override points outside the staged installation")
+        validate_upgrade_config(path)
+
+        # Reuse the production Free safety guard, not an independent policy.
+        # A missing key is valid at upgrade time; conflicts must still fail.
+        from fastapi import HTTPException
+        from backend.main import _free_run_guard
+
+        try:
+            _free_run_guard()
+        except HTTPException as exc:
+            if exc.status_code != 400:
+                raise
+    except Exception as exc:
+        # Validation errors can contain YAML values or credentials. Do not log them.
+        print(f"Upgrade YAML validation rejected ({type(exc).__name__}). "
+              "Review llm_council.yaml and environment overrides.", flush=True)
+        return 2
+    print("Upgrade YAML validation passed", flush=True)
+    return 0
+
+
 if __name__ == "__main__":
     multiprocessing.freeze_support()
     log_path = None
     try:
         log_path = _configure_gui_logging()
+        if sys.argv[1:] == ["--validate-upgrade-config"]:
+            sys.exit(_validate_staged_upgrade())
         main()
     except Exception as exc:
         traceback.print_exc()

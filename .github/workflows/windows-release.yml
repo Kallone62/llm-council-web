@@ -17,6 +17,8 @@ on:
       - tests/windows/test-first-launch-mutation.ps1
       - tests/windows/test-real-upgrade.py
       - tests/windows/win03_oracle.py
+      - tests/windows/test-yaml-upgrade.py
+      - tests/test_upgrade_config.py
       - tests/test_storage_integrity.py
       - .github/workflows/windows-release.yml
       - llm_council.yaml
@@ -255,6 +257,21 @@ jobs:
         with:
           name: WIN-03-upgrade-evidence
           path: win03-evidence/
+          if-no-files-found: warn
+
+      - name: WIN-04 real legacy and invalid YAML upgrades
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          .venv/Scripts/python.exe tests/windows/test-yaml-upgrade.py LLMCouncilWeb-Windows-x64.zip "$env:RUNNER_TEMP/win03-prior" win04-evidence
+          if ($LASTEXITCODE -ne 0) { throw 'WIN-04 YAML upgrade acceptance failed' }
+
+      - name: Attach WIN-04 upgrade evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WIN-04-yaml-upgrade-evidence
+          path: win04-evidence/
           if-no-files-found: warn
 
       - name: Attach Windows beta package to workflow
