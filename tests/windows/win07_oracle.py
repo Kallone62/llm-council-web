@@ -54,9 +54,9 @@ def verify_usage(usage, chairman):
 
 
 def verify_cost(bucket):
-    require(bucket.get("cost_known") is True and bucket.get("cost_incomplete") is False
+    require(bucket.get("cost_known") is True and bucket.get("cost_incomplete", False) is False
             and bucket.get("cost_sources") == ["provider"] and bucket.get("cost_source") == "provider"
-            and not bucket.get("cost_unattributed"), "provider cost provenance missing")
+            and bucket.get("cost_unattributed", False) is False, "provider cost provenance missing")
     require(all(zero(bucket.get(key)) for key in ("cost_usd", "cost_observed_usd", "cost_estimated_usd")),
             "nonzero or unknown cost")
     require(type(bucket.get("total_tokens")) is int and bucket["total_tokens"] > 0,
@@ -82,7 +82,12 @@ def verify_round(events, rest, disk, question):
             and all(text_present(row.get("response")) and not row.get("error_status") for row in answers),
             "incomplete individual responses")
     labels = metadata["label_to_model"]
-    require(len(labels) == 3 and set(labels.values()) == set(MODELS), "invalid label mapping")
+    require(set(labels) == {"Response A", "Response B", "Response C"}
+            and all(isinstance(entry, dict) and isinstance(entry.get("model"), str)
+                    and type(entry.get("display_index")) is int
+                    and entry["display_index"] == index
+                    for index, (_, entry) in enumerate(sorted(labels.items())))
+            and {entry["model"] for entry in labels.values()} == set(MODELS), "invalid label mapping")
     require(Counter(row["model"] for row in reviews) == Counter(MODELS), "incomplete reviews")
     for row in reviews:
         ballot = row["parsed_ranking"]
