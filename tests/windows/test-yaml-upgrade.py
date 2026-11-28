@@ -204,7 +204,16 @@ def main():
         for name, anchor, replacement, tag, case, error in mutations:
             require(original.count(anchor) == 1, f"mutation anchor missing or ambiguous: {name}")
             mutant = temp / (name + ".ps1")
-            mutant.write_text(original.replace(anchor, replacement), encoding="utf-8")
+            mutated = original.replace(anchor, replacement)
+            if name == "skip-preflight-syntax":
+                # WIN-05 adds an independent readiness barrier: malformed YAML can
+                # now fail the running Settings API even if preflight is bypassed.
+                # Disable that barrier only in this compound negative control;
+                # keep the original exact unsafe-success oracle and production tests.
+                readiness = "Assert-CleanInstallReady $proc $freshInstall"
+                require(mutated.count(readiness) == 1, "WIN-05 readiness mutation anchor missing")
+                mutated = mutated.replace(readiness, "Write-Host 'WIN04 mutant bypassed readiness'")
+            mutant.write_text(mutated, encoding="utf-8")
             try:
                 run(tag, case, mutant, name)
             except AcceptanceFailure as failure:
