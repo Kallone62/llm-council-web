@@ -13,6 +13,8 @@ on:
       - tests/windows/test-smoke-settings.ps1
       - tests/windows/test-smoke-settings-mutation.ps1
       - tests/windows/test-clean-install.ps1
+      - tests/windows/test-first-launch.py
+      - tests/windows/test-first-launch-mutation.ps1
       - tests/test_storage_integrity.py
       - .github/workflows/windows-release.yml
       - llm_council.yaml
@@ -199,6 +201,32 @@ jobs:
       - name: WIN-01 real clean install and negative controls
         shell: pwsh
         run: ./tests/windows/test-clean-install.ps1 -PackageZip LLMCouncilWeb-Windows-x64.zip
+
+      - name: Install Windows interactive acceptance dependencies
+        shell: pwsh
+        run: |
+          uv pip install --python .venv/Scripts/python.exe playwright==1.57.0 pywinauto==0.6.9 psutil==7.1.3
+          if ($LASTEXITCODE -ne 0) { throw 'Windows interactive test dependencies failed' }
+
+      - name: WIN-02 real installed GUI and native tray acceptance
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          .venv/Scripts/python.exe tests/windows/test-first-launch.py LLMCouncilWeb-Windows-x64.zip win02-evidence/normal
+          if ($LASTEXITCODE -ne 0) { throw 'WIN-02 interactive acceptance failed' }
+
+      - name: WIN-02 detect production launcher mutations and restore genuine candidate
+        shell: pwsh
+        timeout-minutes: 15
+        run: ./tests/windows/test-first-launch-mutation.ps1 -PackageZip LLMCouncilWeb-Windows-x64.zip
+
+      - name: Attach WIN-02 interactive acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WIN-02-interactive-evidence
+          path: win02-evidence/
+          if-no-files-found: warn
 
       - name: Attach Windows beta package to workflow
         uses: actions/upload-artifact@v4
