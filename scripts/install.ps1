@@ -51,6 +51,18 @@ function Assert-CleanInstallReady($Process) {
     throw 'Installed EXE did not become ready on its own loopback listener.'
 }
 
+function Assert-UpgradeConfig($Payload) {
+    $validator = Start-Process -FilePath (Join-Path $Payload 'LLMCouncilWeb.exe') -WorkingDirectory $Payload -ArgumentList '--validate-upgrade-config' -PassThru
+    if (-not $validator.WaitForExit(30000)) {
+        Stop-Process -Id $validator.Id -Force
+        $validator.WaitForExit()
+        throw 'Existing YAML validation timed out. Previous installation unchanged.'
+    }
+    if ($validator.ExitCode -ne 0) {
+        throw 'Existing YAML cannot be safely loaded by the new engine. Previous installation unchanged. Review llm_council.yaml and environment overrides; see LLM Council logs.'
+    }
+}
+
 try {
     New-Item -ItemType Directory -Force -Path $temp | Out-Null
     $zip = Join-Path $temp $asset
@@ -86,6 +98,9 @@ try {
     }
 
     if (Test-Path $target) {
+        if (-not (Test-Path -LiteralPath (Join-Path $target 'llm_council.yaml') -PathType Leaf)) {
+            throw 'Existing llm_council.yaml is missing. Previous installation unchanged.'
+        }
         # Keep user secrets, custom council profile and complete message history.
         foreach ($file in @('.env', 'llm_council.yaml')) {
             $oldFile = Join-Path $target $file
@@ -97,6 +112,11 @@ try {
         if (Test-Path $oldData) {
             Copy-Item -Path $oldData -Destination (Join-Path $payload 'data') -Recurse -Force
         }
+    }
+
+    # Validate the staged candidate before moving the user's previous installation.
+    if (-not $freshInstall) {
+        Assert-UpgradeConfig $payload
     }
 
     $parent = Split-Path $target -Parent
