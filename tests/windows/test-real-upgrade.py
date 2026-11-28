@@ -1,5 +1,6 @@
 """WIN-03: upgrade two actual published Windows releases using the candidate installer."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -188,40 +189,86 @@ def desktop_shortcut():
     return Path(desktop) / "LLM Council Web.lnk"
 
 
-def exercise(old_zip, tag, candidate, candidate_manifest, installer, evidence):
+@contextmanager
+def isolated_prior_install(old_zip, tag, candidate, evidence, label):
+    """Real pinned old package, isolated profile and cleanup shared by upgrade tests."""
     evidence.mkdir(parents=True, exist_ok=True)
-    old_sha, old_engine, kind = RELEASES[tag]
+    old_sha, engine, kind = RELEASES[tag]
     verify_zip(old_zip, old_sha)
     verify_zip(candidate)
-    require(listener() is None, "test needs unused port 8001")
+    require(listener() is None, f"{label} requires unused port 8001")
     shortcut = desktop_shortcut()
-    require(not shortcut.exists(), "test needs unused desktop shortcut")
-    with tempfile.TemporaryDirectory(prefix="council-win03-") as folder:
+    require(not shortcut.exists(), f"{label} requires unused desktop shortcut")
+    with tempfile.TemporaryDirectory(prefix=f"council-{label.lower()}-") as folder:
         temp = Path(folder)
         local = temp / "local"
         target = local / "Programs" / "LLMCouncilWeb"
         target.parent.mkdir(parents=True)
-        old = extract(old_zip, temp / "prior")
-        old.rename(target)
+        extract(old_zip, temp / "prior").rename(target)
         exe = target / "LLMCouncilWeb.exe"
-        old_payload = payload_manifest(target)
         env = dict(os.environ)
         env.update(LOCALAPPDATA=str(local), LLM_COUNCIL_NO_BROWSER="1", LLM_COUNCIL_NO_TRAY="1")
+        try:
+            yield local, target, exe, env, shortcut, engine, kind
+        finally:
+            for proc in psutil.process_iter(["exe"]):
+                try:
+                    if proc.info["exe"] and Path(proc.info["exe"]).resolve() == exe.resolve():
+                        stop(proc)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            if shortcut.exists():
+                shortcut.unlink()
+            logs = local / "LLMCouncilWeb" / "logs"
+            if logs.exists():
+                for logfile in logs.glob("*.log"):
+                    (evidence / logfile.name).write_bytes(logfile.read_bytes())
+            require_stopped()
+
+
+def launch_prior(exe, env, engine):
+    started = subprocess.Popen([str(exe)], cwd=exe.parent, env=env)
+    proc = psutil.Process(started.pid)
+    try:
+        running, settings = wait_ready(exe, engine)
+        require(running.pid == proc.pid, "prior EXE PID mismatch")
+        return proc, settings
+    except BaseException:
+        stop(proc)
+        raise
+
+
+def seed_prior(target, kind):
+    require(api("/api/settings/openrouter-key", "PUT", {"api_key": KEY}) == {"configured": True},
+            "prior key fixture failed")
+    desired = fixture_settings(kind)
+    check_settings(api("/api/settings", "PUT", desired), desired)
+    check_settings(api("/api/settings"), desired)
+    history = seed_history(target)
+    check_history(history)
+    return desired, history
+
+
+def run_installer(installer, package, env, evidence, timeout):
+    installer_log = evidence / "installer.log"
+    with installer_log.open("w", encoding="utf-8") as log:
+        result = subprocess.run(
+            ["pwsh", "-NoProfile", "-File", str(installer), "-PackageZip", str(package)],
+            env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout,
+        )
+    return result, installer_log.read_text(encoding="utf-8", errors="replace")
+
+
+def exercise(old_zip, tag, candidate, candidate_manifest, installer, evidence):
+    with isolated_prior_install(old_zip, tag, candidate, evidence, "WIN-03") as context:
+        local, target, exe, env, shortcut, old_engine, kind = context
+        old_payload = payload_manifest(target)
         old_proc = new_proc = None
         try:
             require(not (target / ".env").exists(), "published package includes unexpected key file")
-            started = subprocess.Popen([str(exe)], cwd=target, env=env)
-            old_proc = psutil.Process(started.pid)
-            running, before = wait_ready(exe, old_engine)
-            require(running.pid == old_proc.pid, "prior EXE PID mismatch")
+            old_proc, before = launch_prior(exe, env, old_engine)
             require(before["api_key_configured"] is False, "prior package not clean")
-            require(api("/api/settings/openrouter-key", "PUT", {"api_key": KEY}) == {"configured": True},
-                    "old release failed to save synthetic key")
-            desired = fixture_settings(kind)
-            check_settings(api("/api/settings", "PUT", desired), desired)
-            check_settings(api("/api/settings"), desired)
-            expected_history = seed_history(target)
-            check_history(expected_history)
+            desired, expected_history = seed_prior(target, kind)
             stop(old_proc)
             require_stopped()
             prior_state = user_state(target)
@@ -229,11 +276,7 @@ def exercise(old_zip, tag, candidate, candidate_manifest, installer, evidence):
                     len(prior_state["data"]) == 3, "old fixture incomplete")
             require(KEY in (target / ".env").read_text(encoding="utf-8"), "old key missing on disk")
             print(f"WIN-03 {tag} actual old engine {old_engine}; {kind} fixture and old REST PASS", flush=True)
-            with (evidence / "installer.log").open("w", encoding="utf-8") as log:
-                result = subprocess.run(
-                    ["pwsh", "-NoProfile", "-File", str(installer), "-PackageZip", str(candidate)],
-                    env=env, stdout=log, stderr=subprocess.STDOUT, timeout=90,
-                )
+            result, _ = run_installer(installer, candidate, env, evidence, 90)
             require(result.returncode == 0, "candidate installer failed")
             # Preservation is checked independently before trusting new runtime readiness.
             assert_preserved(target, prior_state)
@@ -253,19 +296,7 @@ def exercise(old_zip, tag, candidate, candidate_manifest, installer, evidence):
         finally:
             stop(new_proc)
             stop(old_proc)
-            for proc in psutil.process_iter(["exe"]):
-                try:
-                    if proc.info["exe"] and Path(proc.info["exe"]).resolve() == exe.resolve():
-                        stop(proc)
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    pass
-            if shortcut.exists():
-                shortcut.unlink()
-            logs = local / "LLMCouncilWeb" / "logs"
-            if logs.exists():
-                for logfile in logs.glob("*.log"):
-                    (evidence / logfile.name).write_bytes(logfile.read_bytes())
-            require_stopped()
+
 
 
 def main():

@@ -34,44 +34,13 @@ def create_prior_shortcut(exe, shortcut, env):
     require(shortcut.is_file(), "prior shortcut fixture missing")
 
 
-def launch(exe, env, engine):
-    started = subprocess.Popen([str(exe)], cwd=exe.parent, env=env)
-    proc = psutil.Process(started.pid)
-    try:
-        running, settings = win03.wait_ready(exe, engine)
-        require(proc.pid == running.pid, "previous EXE PID mismatch")
-        return proc, settings
-    except BaseException:
-        win03.stop(proc)
-        raise
-
-
 def exercise(old_zip, tag, package, installer, evidence, case):
-    evidence.mkdir(parents=True, exist_ok=True)
-    old_sha, engine, kind = win03.RELEASES[tag]
-    win03.verify_zip(old_zip, old_sha)
-    win03.verify_zip(package)
-    require(win03.listener() is None, "WIN-05 requires unused port")
-    shortcut = win03.desktop_shortcut()
-    require(not shortcut.exists(), "WIN-05 requires unused shortcut")
-    with tempfile.TemporaryDirectory(prefix="council-win05-") as folder:
-        temp = Path(folder)
-        local = temp / "local"
-        target = local / "Programs" / "LLMCouncilWeb"
-        target.parent.mkdir(parents=True)
-        win03.extract(old_zip, temp / "prior").rename(target)
-        exe = target / "LLMCouncilWeb.exe"
-        env = dict(os.environ)
-        env.update(LOCALAPPDATA=str(local), LLM_COUNCIL_NO_BROWSER="1", LLM_COUNCIL_NO_TRAY="1")
+    with win03.isolated_prior_install(old_zip, tag, package, evidence, "WIN-05") as context:
+        local, target, exe, env, shortcut, engine, kind = context
         proc = reopened = None
         try:
-            proc, _ = launch(exe, env, engine)
-            require(win03.api("/api/settings/openrouter-key", "PUT", {"api_key": win03.KEY}) == {"configured": True},
-                    "prior key fixture failed")
-            desired = win03.fixture_settings(kind)
-            win03.check_settings(win03.api("/api/settings", "PUT", desired), desired)
-            history = win03.seed_history(target)
-            win03.check_history(history)
+            proc, _ = win03.launch_prior(exe, env, engine)
+            desired, history = win03.seed_prior(target, kind)
             win03.stop(proc)
             win03.require_stopped()
             create_prior_shortcut(exe, shortcut, env)
@@ -79,13 +48,7 @@ def exercise(old_zip, tag, package, installer, evidence, case):
             shortcut_hash = digest(shortcut)
             require(prior["LLMCouncilWeb.exe"] == digest(exe), "prior EXE fixture mismatch")
 
-            installer_log = evidence / "installer.log"
-            with installer_log.open("w", encoding="utf-8") as log:
-                result = subprocess.run(
-                    ["pwsh", "-NoProfile", "-File", str(installer), "-PackageZip", str(package)],
-                    env=env, stdout=log, stderr=subprocess.STDOUT, timeout=115,
-                )
-            output = installer_log.read_text(encoding="utf-8", errors="replace")
+            result, output = win03.run_installer(installer, package, env, evidence, 115)
             require("Upgrade YAML preflight passed" in output, "failure occurred before valid YAML preflight")
             require(result.returncode != 0, "failed upgrade reported success")
             require("Installed to " not in output, "failed upgrade printed success")
@@ -112,7 +75,7 @@ def exercise(old_zip, tag, package, installer, evidence, case):
                 require("The React frontend files are missing." in startup, "actual candidate startup error missing")
             else:
                 require("Serving LLM Council Web at " in startup, "actual candidate server launch missing")
-            reopened, settings = launch(exe, env, engine)
+            reopened, settings = win03.launch_prior(exe, env, engine)
             win03.check_settings(settings, desired)
             win03.check_history(history)
             assert_restored(target, prior, shortcut, shortcut_hash)
@@ -120,19 +83,7 @@ def exercise(old_zip, tag, package, installer, evidence, case):
         finally:
             win03.stop(reopened)
             win03.stop(proc)
-            for p in psutil.process_iter(["exe"]):
-                try:
-                    if p.info["exe"] and Path(p.info["exe"]).resolve() == exe.resolve():
-                        win03.stop(p)
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    pass
-            if shortcut.exists():
-                shortcut.unlink()
-            logs = local / "LLMCouncilWeb" / "logs"
-            if logs.exists():
-                for logfile in logs.glob("*.log"):
-                    (evidence / logfile.name).write_bytes(logfile.read_bytes())
-            win03.require_stopped()
+
 
 
 def main():
