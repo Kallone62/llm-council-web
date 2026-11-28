@@ -31,20 +31,39 @@ def await_condition(predicate, message, timeout=15):
     require(False, message)
 
 
+def wait_foreign_listener(child, log_path):
+    """Require the actual spawned interpreter to own the socket, not a redirector."""
+    deadline = time.monotonic() + 15
+    marker = f"WIN06 foreign listener ready: PID={child.pid} port=8001"
+    while time.monotonic() < deadline:
+        owner = win03.listener()
+        output = log_path.read_text(encoding="utf-8", errors="replace")
+        require(child.poll() is None, f"foreign process exited: {child.returncode}; log={output!r}")
+        if owner == child.pid and marker in output:
+            return
+        time.sleep(0.2)
+    require(False, f"foreign listener did not start: spawned PID={child.pid}, "
+                   f"listener PID={win03.listener()}, log={log_path.read_text(encoding='utf-8', errors='replace')!r}")
+
+
 @contextmanager
 def foreign_listener(evidence):
     evidence.mkdir(parents=True, exist_ok=True)
     require(win03.listener() is None, "WIN-06 requires unused port")
     requests = evidence / "foreign-requests.log"
     requests.write_text("", encoding="utf-8")
-    with (evidence / "foreign-process.log").open("w", encoding="utf-8") as log:
+    log_path = evidence / "foreign-process.log"
+    # Windows venv python.exe is a redirector; the stdlib-only server needs
+    # the real interpreter so Popen.pid is the HTTP listener's actual PID.
+    with log_path.open("w", encoding="utf-8") as log:
         child = subprocess.Popen(
-            [sys.executable, str(Path(__file__).with_name("win06_fixture.py")), "8001", str(requests)],
+            [sys._base_executable, str(Path(__file__).with_name("win06_fixture.py")), "8001", str(requests)],
             stdout=log, stderr=subprocess.STDOUT,
         )
         process = psutil.Process(child.pid)
         try:
-            await_condition(lambda: win03.listener() == process.pid, "foreign listener did not start")
+            wait_foreign_listener(child, log_path)
+            print(f"WIN-06 foreign process verified: spawned/listener PID={child.pid}", flush=True)
             with urllib.request.urlopen(win03.BASE + "/app/", timeout=5) as response:
                 require(response.status == 200 and response.read() == UI, "foreign UI fixture invalid")
             require(win03.api("/api/settings") == SETTINGS, "foreign settings fixture invalid")

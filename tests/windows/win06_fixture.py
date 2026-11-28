@@ -1,5 +1,6 @@
 """Independent competing HTTP service for WIN-06; no network beyond loopback."""
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import socket
@@ -52,4 +53,5 @@ def make_server(port, requests):
 
 if __name__ == "__main__":
     with make_server(int(sys.argv[1]), sys.argv[2]) as server:
+        print(f"WIN06 foreign listener ready: PID={os.getpid()} port={server.server_address[1]}", flush=True)
         server.serve_forever()
