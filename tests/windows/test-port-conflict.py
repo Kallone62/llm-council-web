@@ -13,6 +13,7 @@ import psutil
 
 from win03_oracle import assert_payload, assert_preserved, digest, manifest, payload_manifest, require, user_state
 from win06_fixture import SETTINGS, UI
+from win06_output import diagnostic_text
 
 spec = importlib.util.spec_from_file_location("win03_upgrade", Path(__file__).with_name("test-real-upgrade.py"))
 win03 = importlib.util.module_from_spec(spec)
@@ -83,7 +84,7 @@ def check_foreign(process, requests, baseline):
 def check_rejected(result, output, expected):
     require(result.returncode != 0, "port-conflicted installer reported success")
     require("Installed to " not in output, "port-conflicted installer printed success")
-    require(expected in output, "port conflict not explicitly reported")
+    require(expected in diagnostic_text(output), "port conflict not explicitly reported")
 
 
 def cleanup_candidate(exe):

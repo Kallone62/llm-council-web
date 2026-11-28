@@ -22,6 +22,7 @@ on:
       - tests/windows/win05_oracle.py
       - tests/windows/test-port-conflict.py
       - tests/windows/win06_fixture.py
+      - tests/windows/win06_output.py
       - tests/test_upgrade_config.py
       - tests/test_storage_integrity.py
       - .github/workflows/windows-release.yml
