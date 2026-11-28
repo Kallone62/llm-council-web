@@ -15,6 +15,8 @@ on:
       - tests/windows/test-clean-install.ps1
       - tests/windows/test-first-launch.py
       - tests/windows/test-first-launch-mutation.ps1
+      - tests/windows/test-real-upgrade.py
+      - tests/windows/win03_oracle.py
       - tests/test_storage_integrity.py
       - .github/workflows/windows-release.yml
       - llm_council.yaml
@@ -226,6 +228,33 @@ jobs:
         with:
           name: WIN-02-interactive-evidence
           path: win02-evidence/
+          if-no-files-found: warn
+
+      - name: Download immutable prior published Windows packages for WIN-03
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          foreach ($tag in @('beta.5', 'beta.6')) {
+            $folder = Join-Path $env:RUNNER_TEMP "win03-prior/$tag"
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            gh release download "v1.1.0-$tag" --repo "${{ github.repository }}" --pattern 'LLMCouncilWeb-Windows-x64.zip*' --dir $folder
+            if ($LASTEXITCODE -ne 0) { throw "Could not retrieve published release $tag" }
+          }
+
+      - name: WIN-03 real prior-release upgrades and mutation controls
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          .venv/Scripts/python.exe tests/windows/test-real-upgrade.py LLMCouncilWeb-Windows-x64.zip "$env:RUNNER_TEMP/win03-prior" win03-evidence
+          if ($LASTEXITCODE -ne 0) { throw 'WIN-03 prior-release upgrade acceptance failed' }
+
+      - name: Attach WIN-03 upgrade evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WIN-03-upgrade-evidence
+          path: win03-evidence/
           if-no-files-found: warn
 
       - name: Attach Windows beta package to workflow
