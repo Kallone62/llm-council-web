@@ -20,6 +20,8 @@ on:
       - tests/windows/test-yaml-upgrade.py
       - tests/windows/test-upgrade-rollback.py
       - tests/windows/win05_oracle.py
+      - tests/windows/test-port-conflict.py
+      - tests/windows/win06_fixture.py
       - tests/test_upgrade_config.py
       - tests/test_storage_integrity.py
       - .github/workflows/windows-release.yml
@@ -289,6 +291,21 @@ jobs:
         with:
           name: WIN-05-rollback-evidence
           path: win05-evidence/
+          if-no-files-found: warn
+
+      - name: WIN-06 real foreign and prior listener conflict acceptance
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          .venv/Scripts/python.exe tests/windows/test-port-conflict.py LLMCouncilWeb-Windows-x64.zip "$env:RUNNER_TEMP/win03-prior" win06-evidence
+          if ($LASTEXITCODE -ne 0) { throw 'WIN-06 port conflict acceptance failed' }
+
+      - name: Attach WIN-06 port conflict evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WIN-06-port-conflict-evidence
+          path: win06-evidence/
           if-no-files-found: warn
 
       - name: Attach Windows beta package to workflow
