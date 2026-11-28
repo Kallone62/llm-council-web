@@ -17,12 +17,26 @@ $freshInstall = -not (Test-Path -LiteralPath $target)
 $installed = $false
 $proc = $null
 
+function Get-InstallPortListeners {
+    Get-NetTCPConnection -LocalPort 8001 -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::') }
+}
+
+function Assert-InstallPortAvailable {
+    if (Get-InstallPortListeners) {
+        throw 'Port 8001 is already in use. Close the other LLM Council instance or stop the service using this port before installing.'
+    }
+}
+
 function Assert-CleanInstallReady($Process, [bool]$RequireCleanDefaults = $true) {
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     while ($deadline.Elapsed.TotalSeconds -lt 60) {
+        $listener = @(Get-InstallPortListeners)
+        if (@($listener | Where-Object { $_.OwningProcess -ne $Process.Id }).Count -gt 0) {
+            throw 'Port 8001 is already in use by another process. Installation cannot continue.'
+        }
         $Process.Refresh()
         if ($Process.HasExited) { throw 'Installed EXE exited before readiness.' }
-        $listener = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort 8001 -State Listen -ErrorAction SilentlyContinue
         if ($listener -and @($listener | Where-Object { $_.OwningProcess -eq $Process.Id }).Count -eq 1) {
             try {
                 $ui = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8001/app/' -TimeoutSec 3
@@ -105,6 +119,9 @@ try {
     if (-not (Test-Path (Join-Path $payload 'LLMCouncilWeb.exe'))) {
         throw 'Release ZIP does not contain LLMCouncilWeb.exe.'
     }
+
+    # Refuse occupied ports before copying or moving any existing user installation.
+    Assert-InstallPortAvailable
 
     if (Test-Path $target) {
         if (-not (Test-Path -LiteralPath (Join-Path $target 'llm_council.yaml') -PathType Leaf)) {
