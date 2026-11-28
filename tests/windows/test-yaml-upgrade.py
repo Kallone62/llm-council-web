@@ -111,17 +111,18 @@ def exercise(old_zip, tag, candidate, candidate_payload, installer, evidence, ca
             prior_manifest = manifest(target)
             prior_state = user_state(target)
             old_payload = payload_manifest(target)
-            result = subprocess.run(
-                ["pwsh", "-NoProfile", "-File", str(installer), "-PackageZip", str(candidate)],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", timeout=100,
-            )
-            (evidence / "installer.log").write_text(result.stdout, encoding="utf-8")
+            installer_log = evidence / "installer.log"
+            with installer_log.open("w", encoding="utf-8") as log:
+                result = subprocess.run(
+                    ["pwsh", "-NoProfile", "-File", str(installer), "-PackageZip", str(candidate)],
+                    env=env, stdout=log, stderr=subprocess.STDOUT, timeout=100,
+                )
+            output = installer_log.read_text(encoding="utf-8", errors="replace")
             if case != "envelope":
                 require(result.returncode != 0, "invalid YAML upgrade reported success")
                 expected = MISSING if case == "missing" else REJECTION
-                require(expected in result.stdout, "invalid YAML upgrade lacked explicit rejection")
-                require("Installed to " not in result.stdout, "invalid YAML printed installation success")
+                require(expected in output, "invalid YAML upgrade lacked explicit rejection")
+                require("Installed to " not in output, "invalid YAML printed installation success")
                 require(manifest(target) == prior_manifest, "rejected YAML changed previous installation")
                 require(not list(target.parent.glob("LLMCouncilWeb.backup-*")), "rejection moved prior installation")
                 require(not shortcut.exists(), "rejection created shortcut")
