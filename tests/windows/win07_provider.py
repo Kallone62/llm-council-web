@@ -33,7 +33,8 @@ def unique_object(pairs):
 
 def get_data(client, path, key, params=None):
     # Only documented read-only endpoints, never follow redirects.
-    require(path in ("/key", "/models", "/activity"), "unexpected provider endpoint")
+    require(path in ("/key", "/models", "/activity") or re.fullmatch(r"/keys/[0-9a-f]{64}", path),
+            "unexpected provider endpoint")
     response = client.get(ROOT + path, headers={"Authorization": "Bearer " + key}, params=params,
                           follow_redirects=False)
     require(response.status_code == 200, "provider read-only request failed")
@@ -80,3 +81,31 @@ def verify_activity(rows, run_date):
     require(counts == Counter({model: 3 if model == MODELS[0] else 2 for model in MODELS}),
             "provider activity request mismatch")
     return dict(counts)
+
+
+def verify_key_identity(data, fingerprint):
+    require(data.get("hash") == fingerprint, "provider key identity mismatch")
+    require(data.get("include_byok_in_limit") is True
+            and all(exact_zero(data.get(field)) for field in ("limit", "limit_remaining", "usage", "byok_usage")),
+            "provider key budget or usage mismatch")
+    return {"hash": fingerprint, "include_byok_in_limit": True,
+            **{field: str(data[field]) for field in ("limit", "limit_remaining", "usage", "byok_usage")}}
+
+
+def reconcile_activity(rows, run_date, usage):
+    counts = verify_activity(rows, run_date)
+    fields = ("prompt_tokens", "completion_tokens")
+    require(set(usage["by_model"]) == set(counts), "application usage model mismatch")
+    for model in counts:
+        bucket = usage["by_model"][model]
+        require(type(bucket.get("requests")) is int and bucket["requests"] == counts[model],
+                "application request count mismatch")
+        for field in fields:
+            actual = sum(row[field] for row in rows if row["model"] == model)
+            require(type(bucket.get(field)) is int and bucket[field] == actual,
+                    "provider/application model token mismatch")
+    for field in fields:
+        total = usage["total"].get(field)
+        require(type(total) is int and total == sum(row[field] for row in rows),
+                "provider/application total token mismatch")
+    return counts

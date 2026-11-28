@@ -76,3 +76,61 @@ def test_http_failure(response):
     with httpx.Client(transport=httpx.MockTransport(lambda _: response), follow_redirects=True) as client:
         with pytest.raises(ValueError):
             get_data(client, "/key", "synthetic")
+
+
+def test_provider_key_identity():
+    from win07_provider import verify_key_identity
+    fingerprint = "a" * 64
+    identity = {**KEY, "hash": fingerprint, "label": "secret name"}
+    result = verify_key_identity(identity, fingerprint)
+    assert result == {"hash": fingerprint, "include_byok_in_limit": True,
+                      "limit": "0", "limit_remaining": "0", "usage": "0", "byok_usage": "0"}
+    for change in ({"hash": "b" * 64}, {"limit": None}, {"usage": "1e-500"}, {"include_byok_in_limit": False}):
+        with pytest.raises(ValueError):
+            verify_key_identity({**identity, **change}, fingerprint)
+
+
+def test_provider_key_lookup_path():
+    fingerprint = "a" * 64
+    def handler(request):
+        assert request.method == "GET"
+        assert str(request.url) == "https://openrouter.ai/api/v1/keys/" + fingerprint
+        assert request.headers["Authorization"] == "Bearer management-fixture"
+        return httpx.Response(200, json={"data": {"hash": fingerprint}})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert get_data(client, "/keys/" + fingerprint, "management-fixture") == {"hash": fingerprint}
+        for path in ("/keys/../key", "/keys/" + fingerprint + "/extra", "/keys/short"):
+            with pytest.raises(ValueError, match="unexpected provider endpoint"):
+                get_data(client, path, "management-fixture")
+
+
+def usage_fixture():
+    return {"by_model": {row["model"]: {field: row[field] for field in ("requests", "prompt_tokens", "completion_tokens")}
+                         for row in ACTIVITY},
+            "total": {"prompt_tokens": 3, "completion_tokens": 3}}
+
+
+def test_activity_reconcile():
+    from win07_provider import reconcile_activity
+    assert sum(reconcile_activity(ACTIVITY, DAY, usage_fixture()).values()) == 7
+    # Endpoint split is allowed, but its sum must match the application's model.
+    rows = copy.deepcopy(ACTIVITY)
+    rows[0].update(requests=2, prompt_tokens=1, completion_tokens=0)
+    rows.append({**rows[0], "endpoint_id": "other", "requests": 1, "prompt_tokens": 0, "completion_tokens": 1})
+    assert sum(reconcile_activity(rows, DAY, usage_fixture()).values()) == 7
+
+
+@pytest.mark.parametrize("change,expected", [
+    (lambda u: u["by_model"].pop(MODELS[0]), "application usage model mismatch"),
+    (lambda u: u["by_model"][MODELS[0]].update(requests=2), "application request count mismatch"),
+    (lambda u: u["by_model"][MODELS[0]].update(prompt_tokens=2), "provider/application model token mismatch"),
+    (lambda u: u["by_model"][MODELS[0]].update(completion_tokens=True), "provider/application model token mismatch"),
+    (lambda u: u["total"].update(prompt_tokens=4), "provider/application total token mismatch"),
+    (lambda u: u["total"].pop("completion_tokens"), "provider/application total token mismatch"),
+])
+def test_activity_reconcile_reject(change, expected):
+    from win07_provider import reconcile_activity
+    usage = usage_fixture()
+    change(usage)
+    with pytest.raises(ValueError, match=expected):
+        reconcile_activity(ACTIVITY, DAY, usage)
