@@ -36,3 +36,10 @@ def verify_attempts(rows, listener_pid):
         require(Counter(attempts[i]["model"] for i in range(start, start + 3)) == Counter(MODELS),
                 "wrong transport model distribution")
     require(attempts[8]["model"] == MODELS[0], "wrong transport Chairman")
+
+
+def verify_startup(rows, listener_pid):
+    """A keyless process must have exactly its startup marker, no attempts."""
+    require(type(listener_pid) is int and listener_pid > 0 and
+            rows == [{"event": "startup", "pid": listener_pid}],
+            "invalid or nonempty keyless audit journal")

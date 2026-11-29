@@ -156,3 +156,19 @@ def test_real_default_transport_blocks_loopback(tmp_path, monkeypatch):
                 client.get(f"http://127.0.0.1:{listener.getsockname()[1]}/", headers=HEADERS)
         with pytest.raises(TimeoutError):
             listener.accept()
+
+
+def test_keyless_startup():
+    from win07_attempts import verify_startup
+    verify_startup([{"event": "startup", "pid": 123}], 123)
+
+
+@pytest.mark.parametrize("rows,pid", [([], 123), ([{"event": "startup", "pid": 1}], 123),
+    ([{"event": "startup", "pid": 123}, {"event": "blocked"}], 123),
+    ([{"event": "startup", "pid": 123}, {"event": "attempt", "id": 1}], 123),
+    ([{"event": "startup", "pid": 123, "secret": "unexpected"}], 123),
+    ([{"event": "startup", "pid": 0}], 0)])
+def test_keyless_startup_reject(rows, pid):
+    from win07_attempts import verify_startup
+    with pytest.raises(ValueError, match="invalid or nonempty keyless audit journal"):
+        verify_startup(rows, pid)

@@ -23,6 +23,13 @@ on:
       - tests/windows/test-port-conflict.py
       - tests/windows/win06_fixture.py
       - tests/windows/win06_output.py
+      - tests/windows/test-audit-bootstrap.py
+      - tests/windows/win07_attempts.py
+      - tests/windows/test_win07_attempts.py
+      - tests/windows/test-live-council.py
+      - tests/windows/win07_oracle.py
+      - tests/windows/win07_provider.py
+      - tests/windows/win07_display.py
       - tests/test_upgrade_config.py
       - tests/test_storage_integrity.py
       - .github/workflows/windows-release.yml
@@ -308,6 +315,13 @@ jobs:
           name: WIN-06-port-conflict-evidence
           path: win06-evidence/
           if-no-files-found: warn
+
+      - name: WIN-07 packaged audit bootstrap without provider credentials
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          .venv/Scripts/python.exe tests/windows/test-audit-bootstrap.py LLMCouncilWeb-Windows-x64.zip
+          if ($LASTEXITCODE -ne 0) { throw 'WIN-07 packaged audit bootstrap failed' }
 
       - name: Attach Windows beta package to workflow
         uses: actions/upload-artifact@v4
