@@ -1,0 +1,3 @@
+# Explicit manual-test prerelease exception
+
+User requested a new beta to test on two Windows PCs. This branch only publishes an immutable already-tested candidate, not a release-approved build. Exact source e9bb7680fb99717b6837f37182621323335f2885; artifact 15287570595; SHA256 d08aaf90fe5255828d1bb00a72f2f196f039c26e17e168c081963d2a75e88fae. Ordinary release gate and PR #85 remain unchanged. WIN-07 live acceptance remains BLOCKED; WIN-08 and WIN-09 are not started. Tag v1.1.0-beta.7-test.1 is a manual-test label, embedded app version is still 1.1.0-beta.5. No rebuild or existing release asset replacement.
